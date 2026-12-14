@@ -2,19 +2,23 @@ import SwiftUI
 import WebKit
 import UniformTypeIdentifiers
 @main struct NexoraApp: App {
-    var body: some Scene { WindowGroup { Home().preferredColorScheme(.dark) } }
+    var body: some Scene { WindowGroup { Home() } }
 }
 struct Home: View {
+    @AppStorage("theme") private var theme = NexoraTheme.discord.rawValue
+    @AppStorage("accent") private var accent = NexoraAccent.blurple.rawValue
+    @State private var tab = 0
     @StateObject private var updates = Updates()
     @State private var dismissedUpdate = false
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
     var body: some View {
-        TabView {
-            Projects().tabItem { Label("Projets", systemImage: "folder") }
-            GitHubView().tabItem { Label("GitHub", systemImage: "arrow.triangle.branch") }
-            NavigationStack { UpdateSettings(updates: updates) }.tabItem { Label("Réglages", systemImage: "gear") }
-        }.tint(.purple).task { await updates.check() }.onChange(of: scenePhase) { _, phase in if phase == .active { Task { await updates.check() } } }.alert("Mise à jour disponible", isPresented: Binding(get: { updates.release != nil && !dismissedUpdate }, set: { if !$0 { dismissedUpdate = true } })) { if let release = updates.release { Button("Voir la version") { openURL(release.html_url) } }; Button("Plus tard", role: .cancel) { dismissedUpdate = true } } message: { Text(updates.status) }
+        TabView(selection: $tab) {
+            Dashboard(tab: $tab).tabItem { Label("Accueil", systemImage: "house.fill") }.tag(0)
+            Projects().tabItem { Label("Projets", systemImage: "folder") }.tag(1)
+            GitHubView().tabItem { Label("GitHub", systemImage: "arrow.triangle.branch") }.tag(2)
+            NavigationStack { List { Section { NavigationLink { LocalProfile() } label: { HStack { ProfileAvatar(); Text("Mon profil") } }; NavigationLink("Apparence et éditeur") { AppearanceSettings() }; NavigationLink("Mises à jour") { UpdateSettings(updates: updates) } }; Section("À propos") { Text("Nexora Code • " + updates.current) } }.navigationTitle("Réglages") }.tabItem { Label("Profil", systemImage: "person.crop.circle") }.tag(3)
+        }.tint((NexoraAccent(rawValue: accent) ?? .blurple).color).preferredColorScheme((NexoraTheme(rawValue: theme) ?? .discord).scheme).task { await updates.check() }.onChange(of: scenePhase) { _, phase in if phase == .active { Task { await updates.check() } } }.alert("Mise à jour disponible", isPresented: Binding(get: { updates.release != nil && !dismissedUpdate }, set: { if !$0 { dismissedUpdate = true } })) { if let release = updates.release { Button("Voir la version") { openURL(release.html_url) } }; Button("Plus tard", role: .cancel) { dismissedUpdate = true } } message: { Text(updates.status) }
     }
 }
 struct Projects: View {
@@ -53,20 +57,31 @@ struct Editor: View {
     @State private var loaded = false
     @State private var error = ""
     @State private var preview = false
+    @AppStorage("editor.autosave") private var autosave = true
+    @State private var saveTask: Task<Void, Never>?
+    @State private var find = ""
+    @State private var replacement = ""
+    @State private var searching = false
+    private func save() { guard loaded, code != original else { return }; do { try code.write(to: file, atomically: true, encoding: .utf8); original = code; error = "" } catch { self.error = error.localizedDescription } }
     var body: some View {
-        VStack(spacing: 0) { HStack { Text(file.pathExtension.uppercased()).font(.caption.bold()).foregroundStyle(.purple); Spacer(); Text("\(code.components(separatedBy: "\n").count) lignes").font(.caption); if code != original { Text("Modifié").font(.caption).foregroundStyle(.orange) } }.padding(10); if loaded { HighlightEditor(text: $code) } else { ContentUnavailableView("Fichier indisponible", systemImage: "doc.badge.ellipsis") }; if !error.isEmpty { Text(error).foregroundStyle(.red).padding() } }.navigationTitle(file.lastPathComponent).navigationBarTitleDisplayMode(.inline).toolbar { if file.pathExtension.lowercased() == "html" { Button { preview = true } label: { Image(systemName: "eye") }.disabled(!loaded) }; Button("Sauver") { do { try code.write(to: file, atomically: true, encoding: .utf8); original = code; error = "" } catch { self.error = error.localizedDescription } }.disabled(!loaded || code == original) }.sheet(isPresented: $preview) { NavigationStack { HTMLPreview(html: code).navigationTitle("Aperçu HTML").toolbar { Button("Fermer") { preview = false } } } }.task { do { let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0; guard size <= 1_000_000 else { throw CocoaError(.fileReadTooLarge) }; code = try String(contentsOf: file, encoding: .utf8); original = code; loaded = true } catch { self.error = error.localizedDescription } }
+        VStack(spacing: 0) { HStack { Text(file.pathExtension.uppercased()).font(.caption.bold()).foregroundStyle(.purple); Spacer(); Text("\(code.components(separatedBy: "\n").count) lignes").font(.caption); if code != original { Text("Modifié").font(.caption).foregroundStyle(.orange) } }.padding(10); if searching { VStack { TextField("Rechercher", text: $find).textFieldStyle(.roundedBorder); TextField("Remplacer par", text: $replacement).textFieldStyle(.roundedBorder); HStack { Text(find.isEmpty ? "0 résultat" : "\(max(0, code.components(separatedBy: find).count - 1)) résultat(s)"); Spacer(); Button("Tout remplacer") { if !find.isEmpty { code = code.replacingOccurrences(of: find, with: replacement) } }.disabled(find.isEmpty || !loaded) } }.padding(8) }; if loaded { HighlightEditor(text: $code) } else { ContentUnavailableView("Fichier indisponible", systemImage: "doc.badge.ellipsis") }; if !error.isEmpty { Text(error).foregroundStyle(.red).padding() } }.navigationTitle(file.lastPathComponent).navigationBarTitleDisplayMode(.inline).toolbar { Button { searching.toggle() } label: { Image(systemName: "magnifyingglass") }; if file.pathExtension.lowercased() == "html" { Button { preview = true } label: { Image(systemName: "eye") }.disabled(!loaded) }; Button("Sauver") { do { try code.write(to: file, atomically: true, encoding: .utf8); original = code; error = "" } catch { self.error = error.localizedDescription } }.disabled(!loaded || code == original) }.onChange(of: code) { _, _ in saveTask?.cancel(); if autosave && loaded { saveTask = Task { try? await Task.sleep(nanoseconds: 600_000_000); if !Task.isCancelled { save() } } } }.onDisappear { saveTask?.cancel(); if autosave { save() } }.sheet(isPresented: $preview) { NavigationStack { HTMLPreview(html: code).navigationTitle("Aperçu HTML").toolbar { Button("Fermer") { preview = false } } } }.task { do { let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0; guard size <= 1_000_000 else { throw CocoaError(.fileReadTooLarge) }; code = try String(contentsOf: file, encoding: .utf8); original = code; loaded = true } catch { self.error = error.localizedDescription } }
     }
 }
 struct HighlightEditor: UIViewRepresentable {
     @Binding var text: String
+    @AppStorage("theme") private var theme = NexoraTheme.discord.rawValue
+    @AppStorage("editor.font") private var font = 14.0
+    @Environment(\.colorScheme) private var scheme
+    var editorBackground: UIColor { (NexoraTheme(rawValue: theme) ?? .discord).background }
+    var editorForeground: UIColor { scheme == .light ? .black : .white }
     func makeCoordinator() -> Coordinator { Coordinator(self) }
-    func makeUIView(context: Context) -> UITextView { let v = UITextView(); v.backgroundColor = UIColor(red: 0.07, green: 0.08, blue: 0.12, alpha: 1); v.autocorrectionType = .no; v.autocapitalizationType = .none; v.smartQuotesType = .no; v.smartDashesType = .no; v.delegate = context.coordinator; v.textContainerInset = UIEdgeInsets(top: 12, left: 8, bottom: 12, right: 8); context.coordinator.paint(v, text); return v }
-    func updateUIView(_ v: UITextView, context: Context) { context.coordinator.parent = self; if v.text != text { context.coordinator.paint(v, text) } }
+    func makeUIView(context: Context) -> UITextView { let v = UITextView(); v.backgroundColor = editorBackground; v.autocorrectionType = .no; v.autocapitalizationType = .none; v.smartQuotesType = .no; v.smartDashesType = .no; v.delegate = context.coordinator; v.textContainerInset = UIEdgeInsets(top: 12, left: 8, bottom: 12, right: 8); context.coordinator.paint(v, text); return v }
+    func updateUIView(_ v: UITextView, context: Context) { let changed = context.coordinator.parent.font != font || context.coordinator.parent.theme != theme || context.coordinator.parent.scheme != scheme; context.coordinator.parent = self; v.backgroundColor = editorBackground; if v.text != text || changed { context.coordinator.paint(v, text) } }
     class Coordinator: NSObject, UITextViewDelegate {
         var parent: HighlightEditor
         init(_ parent: HighlightEditor) { self.parent = parent }
         func textViewDidChange(_ v: UITextView) { parent.text = v.text; if v.markedTextRange == nil { paint(v, v.text) } }
-        func paint(_ v: UITextView, _ text: String) { let selection = v.selectedRange; let result = NSMutableAttributedString(string: text, attributes: [.font: UIFont.monospacedSystemFont(ofSize: 14, weight: .regular), .foregroundColor: UIColor.white]); let range = NSRange(text.startIndex..., in: text); let patterns: [(String, UIColor)] = [(#"\b(let|var|func|class|struct|import|return|if|else|for|while|const|function|public|private|def|async|await|true|false|null)\b"#, .systemPurple), (#"\b\d+(\.\d+)?\b"#, .systemOrange), (#"</?[A-Za-z][^>]*>"#, .systemTeal), (#"\"[^\"\n]*\"|'[^'\n]*'"#, .systemGreen), (#"//[^\n]*|#[^\n]*"#, .systemGray)]; for (pattern, color) in patterns { if let regex = try? NSRegularExpression(pattern: pattern) { for match in regex.matches(in: text, range: range) { result.addAttribute(.foregroundColor, value: color, range: match.range) } } }; v.attributedText = result; if NSMaxRange(selection) <= result.length { v.selectedRange = selection }; v.typingAttributes = [.font: UIFont.monospacedSystemFont(ofSize: 14, weight: .regular), .foregroundColor: UIColor.white] }
+        func paint(_ v: UITextView, _ text: String) { let selection = v.selectedRange; let result = NSMutableAttributedString(string: text, attributes: [.font: UIFont.monospacedSystemFont(ofSize: CGFloat(parent.font), weight: .regular), .foregroundColor: parent.editorForeground]); let range = NSRange(text.startIndex..., in: text); let patterns: [(String, UIColor)] = [(#"\b(let|var|func|class|struct|import|return|if|else|for|while|const|function|public|private|def|async|await|true|false|null)\b"#, .systemPurple), (#"\b\d+(\.\d+)?\b"#, .systemOrange), (#"</?[A-Za-z][^>]*>"#, .systemTeal), (#"\"[^\"\n]*\"|'[^'\n]*'"#, .systemGreen), (#"//[^\n]*|#[^\n]*"#, .systemGray)]; for (pattern, color) in patterns { if let regex = try? NSRegularExpression(pattern: pattern) { for match in regex.matches(in: text, range: range) { result.addAttribute(.foregroundColor, value: color, range: match.range) } } }; v.attributedText = result; if NSMaxRange(selection) <= result.length { v.selectedRange = selection }; v.typingAttributes = [.font: UIFont.monospacedSystemFont(ofSize: CGFloat(parent.font), weight: .regular), .foregroundColor: parent.editorForeground] }
     }
 }
 struct HTMLPreview: UIViewRepresentable {
