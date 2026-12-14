@@ -5,12 +5,16 @@ import UniformTypeIdentifiers
     var body: some Scene { WindowGroup { Home().preferredColorScheme(.dark) } }
 }
 struct Home: View {
+    @StateObject private var updates = Updates()
+    @State private var dismissedUpdate = false
+    @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
     var body: some View {
         TabView {
             Projects().tabItem { Label("Projets", systemImage: "folder") }
             GitHubView().tabItem { Label("GitHub", systemImage: "arrow.triangle.branch") }
-            NavigationStack { Form { Section("Nexora Code") { Text("Version 0.1.0"); Text("Fichiers locaux • iOS 17+"); Text("Les jetons GitHub sont conservés dans le trousseau iOS.") } }.navigationTitle("Réglages") }.tabItem { Label("Réglages", systemImage: "gear") }
-        }.tint(.purple)
+            NavigationStack { UpdateSettings(updates: updates) }.tabItem { Label("Réglages", systemImage: "gear") }
+        }.tint(.purple).task { await updates.check() }.onChange(of: scenePhase) { _, phase in if phase == .active { Task { await updates.check() } } }.alert("Mise à jour disponible", isPresented: Binding(get: { updates.release != nil && !dismissedUpdate }, set: { if !$0 { dismissedUpdate = true } })) { if let release = updates.release { Button("Voir la version") { openURL(release.html_url) } }; Button("Plus tard", role: .cancel) { dismissedUpdate = true } } message: { Text(updates.status) }
     }
 }
 struct Projects: View {
