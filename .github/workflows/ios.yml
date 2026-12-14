@@ -1,6 +1,11 @@
 name: Build iOS
 on:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish current version to GitHub Releases
+        type: boolean
+        default: true
   push:
     branches: [main]
     tags: ['v*']
@@ -26,16 +31,25 @@ jobs:
           path: dist/NexoraCode-unsigned.ipa*
           if-no-files-found: error
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main')
     needs: build
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           name: NexoraCode-iOS
           path: dist
-      - run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --generate-notes
+      - run: |
+          VERSION=$(awk '/MARKETING_VERSION:/ {print $2}' project.yml)
+          TAG="v$VERSION"
+          if [[ "$GITHUB_REF" == refs/tags/* && "$GITHUB_REF_NAME" != "$TAG" ]]; then exit 1; fi
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release already exists; refusing to overwrite version $TAG"
+            exit 1
+          fi
+          gh release create "$TAG" dist/* --target "$GITHUB_SHA" --repo "$GITHUB_REPOSITORY" --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}
